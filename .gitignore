@@ -1,0 +1,7 @@
+.DS_Store
+shots/
+.lastrun
+.lastshot
+.winpick
+term-probe.log
+Screenshot*.png

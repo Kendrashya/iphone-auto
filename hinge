@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# hinge — do the whole thing in one go.
+#
+#   ./hinge                    send ONE like with the preset comment
+#   ./hinge --loop             keep sending, 30s apart, until you stop it (Ctrl-C)
+#   ./hinge --n=5              send 5
+#   ./hinge --comment="hi!"    override the comment text
+#   ./hinge --sheet            the like sheet is ALREADY open (skip tapping the like icon)
+#
+# Put this in your Dock/terminal and forget the rest of the scripts.
+set -uo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PHONE="$DIR/phone.sh"
+HINGE="$DIR/hinge.sh"
+CONF="$DIR/hinge.conf"
+
+die() { printf '\033[31mhinge: %s\033[0m\n' "$*" >&2; exit 1; }
+log() { printf '\033[36mhinge: %s\033[0m\n' "$*"; }
+
+[[ -x "$PHONE" ]] || die "missing $PHONE"
+[[ -x "$HINGE" ]] || die "missing $HINGE"
+[[ -f "$CONF" ]] || die "missing $CONF"
+
+# read a KEY from hinge.conf and strip the surrounding quotes
+conf_get() {
+  grep -m1 "^$1=" "$CONF" | cut -d= -f2- |
+    sed -e "s/^'//" -e "s/'\$//" -e 's/^"//' -e 's/"$//'
+}
+
+COMMENT="$(conf_get COMMENT)"
+MODE="once"
+COUNT=1
+SHEET=""
+
+for a in "$@"; do
+  case "$a" in
+    --loop)         MODE="loop" ;;
+    --n=*)          MODE="count"; COUNT="${a#--n=}" ;;
+    --comment=*)    COMMENT="${a#--comment=}" ;;
+    --sheet)        SHEET="sheet" ;;
+    -h|--help)
+      cat <<'EOF'
+hinge — do the whole thing in one go.
+
+  ./hinge                    send ONE like with the preset comment
+  ./hinge --loop             keep sending, 30s apart, until you stop it (Ctrl-C)
+  ./hinge --n=5              send 5
+  ./hinge --comment="hi!"    override the comment text
+  ./hinge --sheet            the like sheet is ALREADY open (skip tapping the like icon)
+EOF
+      exit 0 ;;
+    *) die "unknown option \"$a\" (try --help)" ;;
+  esac
+done
+
+[[ -n "$COMMENT" ]] || die "no comment text — set COMMENT in $CONF or pass --comment=..."
+
+# skip the like-icon tap when the sheet is already open
+if [[ -n "$SHEET" ]]; then
+  export HINGE_CONF="$DIR/.hinge-sheet-open.conf"
+  sed -e 's/^LIKE_X=.*/LIKE_X=/' -e 's/^LIKE_Y=.*/LIKE_Y=/' "$CONF" > "$HINGE_CONF"
+fi
+
+send_once() {
+  local try attempts="${HINGE_ATTEMPTS:-1}"
+  for ((try = 1; try <= attempts; try++)); do
+    if "$HINGE" like "$COMMENT"; then
+      return 0
+    fi
+    if ((try < attempts)); then
+      log "attempt $try failed — retrying in 6s"
+      sleep 6
+    fi
+  done
+  return 1
+}
+
+log "comment: $COMMENT"
+"$PHONE" status >/dev/null || die "phone not ready — open iPhone Mirroring, then run: $PHONE status"
+
+sent=0
+failed=0
+
+case "$MODE" in
+  once)
+    send_once && sent=1 || failed=1
+    ;;
+  count|loop)
+    i=0
+    while true; do
+      i=$((i+1))
+      if send_once; then
+        sent=$((sent+1))
+        log "sent $sent so far"
+      else
+        failed=$((failed+1))
+        log "failed $failed so far"
+      fi
+      [[ "$MODE" == "count" && $i -ge $COUNT ]] && break
+      sleep "${HINGE_GAP:-30}"
+    done
+    ;;
+esac
+
+[[ -n "$SHEET" ]] && rm -f "$HINGE_CONF"
+
+if [[ $failed -gt 0 ]]; then
+  die "done: $sent sent, $failed failed"
+fi
+log "done: $sent sent"
